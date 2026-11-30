@@ -1,4 +1,4 @@
-//! Rattachement des figurines / prefs au schéma unités + loadouts TTS.
+//! Rattachement des figurines au schéma unités + loadouts TTS.
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -55,58 +55,6 @@ pub fn reattach_figurines_to_loadouts(conn: &Connection) -> Result<usize> {
         linked += 1;
     }
     Ok(linked)
-}
-
-/// Migre les prefs `(isc_key, loadout_key)` → `(tts_loadout_id)` quand possible.
-pub fn migrate_pick_prefs_to_loadouts(conn: &Connection) -> Result<usize> {
-    if !table_exists(conn, "tts_figurine_pick_prefs")? {
-        return Ok(0);
-    }
-    // Ancienne forme encore présente ?
-    if !column_exists(conn, "tts_figurine_pick_prefs", "isc_key")? {
-        return Ok(0);
-    }
-    if !column_exists(conn, "tts_figurine_pick_prefs", "tts_loadout_id")? {
-        return Ok(0);
-    }
-
-    let targets = load_targets(conn)?;
-    let mut stmt = conn.prepare(
-        "
-        SELECT user_id, isc_key, loadout_key, figurine_id, updated_at
-        FROM tts_figurine_pick_prefs
-        WHERE tts_loadout_id IS NULL
-        ",
-    )?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-
-    let mut migrated = 0usize;
-    for (user_id, isc_key, loadout_key, _figurine_id, _updated_at) in rows {
-        let Some(target) = match_target(&targets, &isc_key, &loadout_key) else {
-            continue;
-        };
-        conn.execute(
-            "
-            UPDATE tts_figurine_pick_prefs
-            SET tts_loadout_id = ?1
-            WHERE user_id = ?2 AND isc_key = ?3 AND loadout_key = ?4
-              AND tts_loadout_id IS NULL
-            ",
-            params![target.tts_loadout_id, user_id, isc_key, loadout_key],
-        )?;
-        migrated += 1;
-    }
-    Ok(migrated)
 }
 
 fn load_targets(conn: &Connection) -> Result<Vec<LoadoutTarget>> {

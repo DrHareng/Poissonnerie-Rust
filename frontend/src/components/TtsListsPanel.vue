@@ -13,15 +13,12 @@ import PlayerPicker from '@/components/PlayerPicker.vue'
 import SectorialPicker from '@/components/SectorialPicker.vue'
 import { useAppSidePanel } from '@/composables/useAppSidePanel'
 import { useArmies } from '@/composables/useArmies'
-import { useAuth } from '@/composables/useAuth'
 import {
   buildTtsListBag,
   expandTtsList,
-  fetchMyTtsFigurinePicks,
   fetchTtsFigurineLabels,
   fetchTtsFigurines,
   fetchTtsProfiles,
-  upsertMyTtsFigurinePick,
 } from '@/lib/api'
 import { isListableArmy } from '@/lib/army'
 import { normalizeArmyListCode } from '@/lib/armyList'
@@ -30,7 +27,6 @@ import { downloadBlob } from '@/lib/scenarioDocument'
 import type {
   TtsFigurine,
   TtsFigurineLabel,
-  TtsFigurinePickPref,
   TtsListExpandEntry,
   TtsListExpandResult,
   TtsListRankedFigurine,
@@ -47,7 +43,6 @@ const emit = defineEmits<{
 
 const { setCustomSide } = useAppSidePanel()
 const { armies, ensureLoaded: ensureArmies } = useArmies()
-const { isAuthenticated } = useAuth()
 
 const code = ref('')
 const preferredPainter = ref('')
@@ -60,9 +55,6 @@ const picks = ref<Record<number, TtsFigurine | TtsListRankedFigurine>>({})
 const holomaskProfiles = ref<Record<number, TtsProfileSummary>>({})
 /** Profils de la sectorielle (pour le choix Holomask). */
 const sectorProfiles = ref<TtsProfileSummary[]>([])
-/** Préférences utilisateur : clé `String(tts_loadout_id)` → figurine_id */
-const pickPrefs = ref<Record<string, number>>({})
-const pickPrefsLoaded = ref(false)
 
 const bagName = ref('')
 const colorG1 = ref('FFFFFF')
@@ -272,18 +264,6 @@ function rankCatalogFigurines(isc: string, loadout: string): TtsListRankedFiguri
   return ranked
 }
 
-function prefKey(ttsLoadoutId: number) {
-  return String(ttsLoadoutId)
-}
-
-function rememberedFigurine(ttsLoadoutId: number): TtsFigurine | TtsListRankedFigurine | null {
-  const id = pickPrefs.value[prefKey(ttsLoadoutId)]
-  if (id == null) return null
-  const fromCatalog = catalog.value.find((figurine) => figurine.id === id)
-  if (fromCatalog) return fromCatalog
-  return null
-}
-
 function choiceFigurines(entry: TtsListExpandEntry) {
   const selected = picks.value[entry.index]
   const profile = effectiveProfile(entry)
@@ -294,100 +274,22 @@ function choiceFigurines(entry: TtsListExpandEntry) {
       : entry.holomask
         ? []
         : [...entry.figurines]
-  if (profile) {
-    const remembered = rememberedFigurine(profile.tts_loadout_id)
-    if (remembered && !rows.some((figurine) => figurine.id === remembered.id)) {
-      rows.unshift({
-        ...remembered,
-        score: 10_000,
-        exact_loadout: false,
-      })
-    } else if (remembered) {
-      const index = rows.findIndex((figurine) => figurine.id === remembered.id)
-      if (index > 0) {
-        const [row] = rows.splice(index, 1)
-        rows.unshift(row)
-      }
-    }
-  }
   if (selected && !rows.some((figurine) => figurine.id === selected.id)) {
     rows.unshift(selected as TtsListRankedFigurine)
   }
   return rows
 }
 
-/** `remember` : enregistre le premier choix préféré (uniquement via la fenêtre catalogue). */
 function selectFigurine(
   entryIndex: number,
   figurine: TtsFigurine | TtsListRankedFigurine,
-  options: { remember?: boolean } = {},
 ) {
   picks.value = { ...picks.value, [entryIndex]: figurine }
-  if (options.remember) void persistFigurinePick(entryIndex, figurine)
 }
-
-async function persistFigurinePick(
-  entryIndex: number,
-  figurine: TtsFigurine | TtsListRankedFigurine,
-) {
-  if (!isAuthenticated.value || !result.value) return
-  const entry = result.value.entries.find((row) => row.index === entryIndex)
-  if (!entry) return
-  const profile = effectiveProfile(entry)
-  if (!profile) return
-  try {
-    const saved = await upsertMyTtsFigurinePick({
-      tts_loadout_id: profile.tts_loadout_id,
-      figurine_id: figurine.id,
-    })
-    pickPrefs.value = {
-      ...pickPrefs.value,
-      [prefKey(saved.tts_loadout_id)]: saved.figurine_id,
-    }
-  } catch {
-    // Préférence best-effort : ne bloque pas le choix local.
-  }
-}
-
-async function ensurePickPrefs() {
-  if (!isAuthenticated.value) {
-    pickPrefs.value = {}
-    pickPrefsLoaded.value = true
-    return
-  }
-  if (pickPrefsLoaded.value) return
-  try {
-    const rows: TtsFigurinePickPref[] = await fetchMyTtsFigurinePicks()
-    const next: Record<string, number> = {}
-    for (const row of rows) {
-      next[prefKey(row.tts_loadout_id)] = row.figurine_id
-    }
-    pickPrefs.value = next
-  } catch {
-    pickPrefs.value = {}
-  } finally {
-    pickPrefsLoaded.value = true
-  }
-}
-
-watch(isAuthenticated, () => {
-  pickPrefsLoaded.value = false
-  pickPrefs.value = {}
-})
 
 function resolveInitialPick(
   entry: TtsListExpandEntry,
 ): TtsFigurine | TtsListRankedFigurine | undefined {
-  const profile = entry.profile
-  if (profile) {
-    const remembered = rememberedFigurine(profile.tts_loadout_id)
-    if (remembered) return remembered
-    const prefId = pickPrefs.value[prefKey(profile.tts_loadout_id)]
-    if (prefId != null) {
-      const fromEntry = entry.figurines.find((figurine) => figurine.id === prefId)
-      if (fromEntry) return fromEntry
-    }
-  }
   return entry.figurines[0]
 }
 
@@ -554,7 +456,7 @@ function onPickerBackdrop(event: MouseEvent) {
 function chooseFromCatalog(figurine: TtsFigurine) {
   const index = pickerEntryIndex.value
   if (index == null) return
-  selectFigurine(index, figurine, { remember: true })
+  selectFigurine(index, figurine)
   closePicker()
 }
 
@@ -625,7 +527,7 @@ async function launch() {
     colorG1.value = (expanded.default_color || 'FFFFFF').toUpperCase()
     colorG2.value = 'FFFFFF'
     emit('update:armyId', String(expanded.army_id))
-    await Promise.all([ensurePickPrefs(), ensureCatalog()])
+    await ensureCatalog()
     const next: Record<number, TtsFigurine | TtsListRankedFigurine> = {}
     for (const entry of expanded.entries) {
       const first = resolveInitialPick(entry)

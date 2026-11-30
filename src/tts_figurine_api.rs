@@ -14,7 +14,6 @@ use crate::{
     auth,
     tts_figurine::{
         FigurineListFilter, FigurineListMeta, FigurineListPage, FigurineWrite, TtsFigurine,
-        TtsFigurinePickPref,
     },
     tts_map::{self, MAX_PICTURE_BYTES},
     tts_object::{self, ModelForm, ModelProfile},
@@ -36,10 +35,6 @@ pub fn tts_figurine_routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT));
 
     Router::new()
-        .route(
-            "/api/me/tts-figurine-picks",
-            get(list_my_figurine_picks).put(upsert_my_figurine_pick),
-        )
         .route(
             "/api/tts-figurines",
             get(list_figurines).post(create_figurine),
@@ -158,37 +153,6 @@ async fn require_admin(state: &AppState, session: &Session) -> Result<User, ApiE
         return Err(ApiError::unauthorized("droits administrateur requis"));
     }
     Ok(user)
-}
-
-#[derive(Debug, Deserialize)]
-struct FigurinePickBody {
-    tts_loadout_id: i64,
-    figurine_id: i64,
-}
-
-async fn list_my_figurine_picks(
-    State(state): State<AppState>,
-    session: Session,
-) -> Result<Json<Vec<TtsFigurinePickPref>>, ApiError> {
-    let user = require_user(&state, &session).await?;
-    state
-        .tts_figurines
-        .list_pick_prefs(user.id)
-        .map(Json)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
-}
-
-async fn upsert_my_figurine_pick(
-    State(state): State<AppState>,
-    session: Session,
-    Json(body): Json<FigurinePickBody>,
-) -> Result<Json<TtsFigurinePickPref>, ApiError> {
-    let user = require_user(&state, &session).await?;
-    state
-        .tts_figurines
-        .upsert_pick_pref(user.id, body.tts_loadout_id, body.figurine_id)
-        .map(Json)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
 async fn list_figurine_labels(

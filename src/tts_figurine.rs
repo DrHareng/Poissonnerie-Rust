@@ -76,19 +76,6 @@ pub struct FigurineListMeta {
     pub iscs: Vec<String>,
 }
 
-/// Figurine mémorisée pour un loadout TTS (par utilisateur).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct TtsFigurinePickPref {
-    pub tts_loadout_id: i64,
-    /// Affichage : unité du profil lié.
-    #[serde(rename = "nom")]
-    pub isc: String,
-    /// Affichage : loadout du profil lié.
-    pub loadout: String,
-    pub figurine_id: i64,
-    pub updated_at: u64,
-}
-
 /// Meilleur asset bundle pour un ISC/loadout (peintre préféré, loadout exact, URL non vide).
 /// Correspondance par nom uniquement (tests / legacy) ; voir [`best_asset_bundle_for_loadout`].
 pub fn best_asset_bundle(
@@ -535,74 +522,6 @@ impl TtsFigurineStore {
         Ok(())
     }
 
-    pub fn list_pick_prefs(&self, user_id: i64) -> Result<Vec<TtsFigurinePickPref>> {
-        let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "
-            SELECT pp.tts_loadout_id,
-                   COALESCE({nom}, ''),
-                   COALESCE({loadout}, ''),
-                   pp.figurine_id, pp.updated_at
-            FROM tts_figurine_pick_prefs pp
-            WHERE pp.user_id = ?1
-            ORDER BY pp.updated_at DESC, pp.tts_loadout_id
-            ",
-            nom = profile_nom_sql("pp.tts_loadout_id"),
-            loadout = profile_loadout_sql("pp.tts_loadout_id"),
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(params![user_id], map_pref_row)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("lecture des préférences de figurines")?;
-        Ok(rows)
-    }
-
-    pub fn upsert_pick_pref(
-        &self,
-        user_id: i64,
-        tts_loadout_id: i64,
-        figurine_id: i64,
-    ) -> Result<TtsFigurinePickPref> {
-        let now = now_unix();
-        let conn = self.conn.lock().unwrap();
-        if !loadout_exists(&conn, tts_loadout_id)? {
-            bail!("loadout TTS introuvable");
-        }
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tts_figurines WHERE id = ?1)",
-            params![figurine_id],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            bail!("figurine introuvable");
-        }
-        conn.execute(
-            "
-            INSERT INTO tts_figurine_pick_prefs (user_id, tts_loadout_id, figurine_id, updated_at)
-            VALUES (?1, ?2, ?3, ?4)
-            ON CONFLICT(user_id, tts_loadout_id) DO UPDATE SET
-                figurine_id = excluded.figurine_id,
-                updated_at = excluded.updated_at
-            ",
-            params![user_id, tts_loadout_id, figurine_id, now],
-        )?;
-        let sql = format!(
-            "
-            SELECT pp.tts_loadout_id,
-                   COALESCE({nom}, ''),
-                   COALESCE({loadout}, ''),
-                   pp.figurine_id, pp.updated_at
-            FROM tts_figurine_pick_prefs pp
-            WHERE pp.user_id = ?1 AND pp.tts_loadout_id = ?2
-            ",
-            nom = profile_nom_sql("pp.tts_loadout_id"),
-            loadout = profile_loadout_sql("pp.tts_loadout_id"),
-        );
-        conn.query_row(&sql, params![user_id, tts_loadout_id], map_pref_row)
-            .context("lecture de la préférence de figurine")
-    }
-
     pub fn set_photo(&self, id: i64, bytes: &[u8]) -> Result<TtsFigurine> {
         if bytes.is_empty() {
             bail!("image vide");
@@ -720,16 +639,6 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TtsFigurine> {
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
         sectorial_ids: Vec::new(),
-    })
-}
-
-fn map_pref_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TtsFigurinePickPref> {
-    Ok(TtsFigurinePickPref {
-        tts_loadout_id: row.get(0)?,
-        isc: row.get(1)?,
-        loadout: row.get(2)?,
-        figurine_id: row.get(3)?,
-        updated_at: row.get::<_, i64>(4)? as u64,
     })
 }
 
@@ -1206,35 +1115,6 @@ mod tests {
         assert_eq!(page.total, 2);
         assert!(ids.contains(&linked.id));
         assert!(ids.contains(&legacy.id));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn remembers_pick_pref_per_loadout() {
-        let (store, dir) = temp_store();
-        let (loadout_id, _) = seed_loadout(&dir, "Fusilier", "Combi Rifle", None);
-        let fig = store.create(&sample()).unwrap();
-        {
-            let conn = rusqlite::Connection::open(dir.join("test.db")).unwrap();
-            conn.execute(
-                "INSERT INTO users (discord_id, username, display_name, avatar_url, created_at, last_login_at)
-                 VALUES ('u1', 'tester', 'Tester', '', 0, 0)",
-                [],
-            )
-            .unwrap();
-        }
-        let saved = store.upsert_pick_pref(1, loadout_id, fig.id).unwrap();
-        assert_eq!(saved.tts_loadout_id, loadout_id);
-        assert_eq!(saved.isc, "Fusilier");
-        assert_eq!(saved.loadout, "Combi Rifle");
-        let other = store.create(&orphan("OTHER", "HMG", "Alex")).unwrap();
-        store.upsert_pick_pref(1, loadout_id, other.id).unwrap();
-        let prefs = store.list_pick_prefs(1).unwrap();
-        assert_eq!(prefs.len(), 1);
-        assert_eq!(prefs[0].figurine_id, other.id);
-        assert_eq!(prefs[0].isc, "Fusilier");
-        assert!(store.upsert_pick_pref(1, 9999, fig.id).is_err());
-        assert!(store.upsert_pick_pref(1, loadout_id, 9999).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

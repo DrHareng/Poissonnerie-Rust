@@ -685,15 +685,6 @@ export interface TtsFigurineWrite {
   asset_bundle_url: string
 }
 
-/** Figurine mémorisée pour une paire nom + loadout (utilisateur connecté). */
-export interface TtsFigurinePickPref {
-  tts_loadout_id: number
-  nom: string
-  loadout: string
-  figurine_id: number
-  updated_at: number
-}
-
 export interface TtsFigurineLoadout {
   profile_id: number
   form_id?: number | null

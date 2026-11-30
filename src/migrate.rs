@@ -724,6 +724,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 
     crate::schema_rework::rework(conn)?;
 
+    // Ancienne mémorisation de figurine par loadout : plus utilisée.
+    conn.execute_batch(
+        "
+        DROP INDEX IF EXISTS idx_tts_figurine_pick_prefs_figurine;
+        DROP TABLE IF EXISTS tts_figurine_pick_prefs;
+        DROP TABLE IF EXISTS tts_figurine_pick_prefs_v2;
+        ",
+    )?;
+
     Ok(())
 }
 
@@ -1277,18 +1286,6 @@ fn migrate_tts_figurines(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
-
-        -- Choix de figurine mémorisé par utilisateur pour une paire ISC + loadout (profil).
-        CREATE TABLE IF NOT EXISTS tts_figurine_pick_prefs (
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            isc_key TEXT NOT NULL,
-            loadout_key TEXT NOT NULL,
-            figurine_id INTEGER NOT NULL REFERENCES tts_figurines(id) ON DELETE CASCADE,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (user_id, isc_key, loadout_key)
-        );
-        CREATE INDEX IF NOT EXISTS idx_tts_figurine_pick_prefs_figurine
-            ON tts_figurine_pick_prefs(figurine_id);
         ",
     )?;
     if relation_is_table(conn, "tts_figurines")? {
@@ -1312,9 +1309,8 @@ fn migrate_tts_units_loadouts_split(conn: &Connection) -> Result<()> {
     if column_exists(conn, "tts_profiles", "tts_loadout_id")?
         && table_has_rows_or_exists(conn, "tts_units")?
     {
-        // Déjà migré : s'assurer que les index / prefs / reattach sont à jour.
+        // Déjà migré : s'assurer que les index / reattach sont à jour.
         ensure_figurine_loadout_columns(conn)?;
-        rebuild_pick_prefs_if_needed(conn)?;
         let _ = crate::tts_reattach::reattach_figurines_to_loadouts(conn);
         return Ok(());
     }
@@ -1350,9 +1346,7 @@ fn migrate_tts_units_loadouts_split(conn: &Connection) -> Result<()> {
     }
 
     ensure_figurine_loadout_columns(conn)?;
-    rebuild_pick_prefs_if_needed(conn)?;
     let _ = crate::tts_reattach::reattach_figurines_to_loadouts(conn);
-    let _ = crate::tts_reattach::migrate_pick_prefs_to_loadouts(conn);
     Ok(())
 }
 
@@ -1406,59 +1400,6 @@ fn ensure_figurine_loadout_columns(conn: &Connection) -> Result<()> {
             ",
         )?;
     }
-    Ok(())
-}
-
-fn rebuild_pick_prefs_if_needed(conn: &Connection) -> Result<()> {
-    if !table_has_rows_or_exists(conn, "tts_figurine_pick_prefs")? {
-        return Ok(());
-    }
-    // Déjà sur la nouvelle PK ?
-    if column_exists(conn, "tts_figurine_pick_prefs", "tts_loadout_id")?
-        && !column_exists(conn, "tts_figurine_pick_prefs", "isc_key")?
-    {
-        return Ok(());
-    }
-
-    // Ajouter colonne nullable pour backfill, puis reconstruire la table.
-    if !column_exists(conn, "tts_figurine_pick_prefs", "tts_loadout_id")? {
-        conn.execute(
-            "ALTER TABLE tts_figurine_pick_prefs ADD COLUMN tts_loadout_id INTEGER REFERENCES tts_loadouts(id)",
-            [],
-        )?;
-    }
-    let _ = crate::tts_reattach::migrate_pick_prefs_to_loadouts(conn);
-
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS tts_figurine_pick_prefs_v2 (
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            tts_loadout_id INTEGER NOT NULL REFERENCES tts_loadouts(id) ON DELETE CASCADE,
-            figurine_id INTEGER NOT NULL REFERENCES tts_figurines(id) ON DELETE CASCADE,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (user_id, tts_loadout_id)
-        );
-        ",
-    )?;
-    conn.execute(
-        "
-        INSERT OR IGNORE INTO tts_figurine_pick_prefs_v2 (
-            user_id, tts_loadout_id, figurine_id, updated_at
-        )
-        SELECT user_id, tts_loadout_id, figurine_id, updated_at
-        FROM tts_figurine_pick_prefs
-        WHERE tts_loadout_id IS NOT NULL
-        ",
-        [],
-    )?;
-    conn.execute_batch(
-        "
-        DROP TABLE tts_figurine_pick_prefs;
-        ALTER TABLE tts_figurine_pick_prefs_v2 RENAME TO tts_figurine_pick_prefs;
-        CREATE INDEX IF NOT EXISTS idx_tts_figurine_pick_prefs_figurine
-            ON tts_figurine_pick_prefs(figurine_id);
-        ",
-    )?;
     Ok(())
 }
 

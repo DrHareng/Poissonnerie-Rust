@@ -2079,31 +2079,9 @@ fn store_profiles(
     profiles: &[ProfileDraft],
     includes: &[UnitOptionInclude],
 ) -> Result<ArmyImportReport> {
-    // Préserver les prefs utilisateur (user_id, figurine_id) avant wipe des loadouts.
-    let prefs_snapshot: Vec<(i64, i64, i64)> = {
-        let mut stmt = conn.prepare(
-            "
-            SELECT user_id, figurine_id, updated_at
-            FROM tts_figurine_pick_prefs
-            ",
-        )?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .unwrap_or_default();
-        rows
-    };
-
     let tx = conn.unchecked_transaction()?;
     // Détacher les figs avant wipe des loadouts (FK).
     tx.execute("UPDATE tts_figurines SET tts_loadout_id = NULL", [])?;
-    tx.execute("DELETE FROM tts_figurine_pick_prefs", [])?;
     tx.execute("DELETE FROM tts_profile_traits", [])?;
     tx.execute("DELETE FROM tts_profile_sectorials", [])?;
     tx.execute("DELETE FROM tts_profiles", [])?;
@@ -2242,32 +2220,6 @@ fn store_profiles(
 
     // Rattacher les figurines après import (legacy_nom / legacy_loadout).
     let _ = crate::tts_reattach::reattach_figurines_to_loadouts(conn);
-
-    // Restaurer les prefs sur le nouveau tts_loadout_id de chaque figurine.
-    for (user_id, figurine_id, updated_at) in prefs_snapshot {
-        let loadout_id: Option<i64> = conn
-            .query_row(
-                "SELECT tts_loadout_id FROM tts_figurines WHERE id = ?1",
-                params![figurine_id],
-                |row| row.get(0),
-            )
-            .ok()
-            .flatten();
-        let Some(loadout_id) = loadout_id else {
-            continue;
-        };
-        let _ = conn.execute(
-            "
-            INSERT INTO tts_figurine_pick_prefs (
-                user_id, tts_loadout_id, figurine_id, updated_at
-            ) VALUES (?1, ?2, ?3, ?4)
-            ON CONFLICT(user_id, tts_loadout_id) DO UPDATE SET
-                figurine_id = excluded.figurine_id,
-                updated_at = excluded.updated_at
-            ",
-            params![user_id, loadout_id, figurine_id, updated_at],
-        );
-    }
 
     Ok(ArmyImportReport {
         armies: 0,
