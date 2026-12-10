@@ -180,6 +180,20 @@ export function buildTtsListBag(payload: {
   })
 }
 
+export function fetchTtsRecentColors(): Promise<{ g1: string[]; g2: string[] }> {
+  return request<{ g1: string[]; g2: string[] }>('/api/tts-lists/colors')
+}
+
+export function rememberTtsRecentColors(payload: {
+  color_g1?: string
+  color_g2?: string
+}): Promise<{ g1: string[]; g2: string[] }> {
+  return request<{ g1: string[]; g2: string[] }>('/api/tts-lists/colors', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export function createTtsFigurine(payload: TtsFigurineWrite): Promise<TtsFigurine> {
   return request<TtsFigurine>('/api/tts-figurines', {
     method: 'POST',

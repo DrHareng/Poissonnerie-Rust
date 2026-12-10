@@ -2,17 +2,24 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axum::{extract::State, routing::post, Json, Router};
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tower_sessions::Session;
 
 use crate::{
     api::{ApiError, AppState},
     army_list::{self, parse_army_list, ArmyListMember},
+    auth,
     tts_distance::{self, DistanceUnit},
     tts_figurine::{self, TtsFigurine},
     tts_object::{self, ModelForm, ModelProfile},
     tts_profile::{TtsProfileDetail, TtsProfileForm, TtsProfileSummary},
+    user::User,
 };
 
 /// Formes périphériques (Auxbot, Crabbot, pilote…) stockées à cet index.
@@ -22,6 +29,24 @@ pub fn tts_list_routes() -> Router<AppState> {
     Router::new()
         .route("/api/tts-lists/expand", post(expand_list))
         .route("/api/tts-lists/bag", post(build_bag))
+        .route(
+            "/api/tts-lists/colors",
+            get(list_recent_colors).post(remember_recent_colors),
+        )
+}
+
+#[derive(Debug, Serialize)]
+struct RecentColorsResponse {
+    g1: Vec<String>,
+    g2: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RememberColorsBody {
+    #[serde(default)]
+    color_g1: Option<String>,
+    #[serde(default)]
+    color_g2: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +54,42 @@ struct ExpandBody {
     code: String,
     #[serde(default)]
     painter: Option<String>,
+}
+
+async fn require_user(state: &AppState, session: &Session) -> Result<User, ApiError> {
+    auth::current_user(state.users.as_ref(), session)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?
+        .ok_or_else(|| ApiError::unauthorized("non authentifié"))
+}
+
+async fn list_recent_colors(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<Json<RecentColorsResponse>, ApiError> {
+    let user = require_user(&state, &session).await?;
+    let (g1, g2) = state
+        .player_color_choices
+        .list_for_user(user.id)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(Json(RecentColorsResponse { g1, g2 }))
+}
+
+async fn remember_recent_colors(
+    State(state): State<AppState>,
+    session: Session,
+    Json(body): Json<RememberColorsBody>,
+) -> Result<Json<RecentColorsResponse>, ApiError> {
+    let user = require_user(&state, &session).await?;
+    let (g1, g2) = state
+        .player_color_choices
+        .remember_pair(
+            user.id,
+            body.color_g1.as_deref(),
+            body.color_g2.as_deref(),
+        )
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(Json(RecentColorsResponse { g1, g2 }))
 }
 
 #[derive(Debug, Serialize)]

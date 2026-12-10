@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Plus, X, ZoomIn } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -13,12 +13,15 @@ import PlayerPicker from '@/components/PlayerPicker.vue'
 import SectorialPicker from '@/components/SectorialPicker.vue'
 import { useAppSidePanel } from '@/composables/useAppSidePanel'
 import { useArmies } from '@/composables/useArmies'
+import { useAuth } from '@/composables/useAuth'
 import {
   buildTtsListBag,
   expandTtsList,
   fetchTtsFigurineLabels,
   fetchTtsFigurines,
   fetchTtsProfiles,
+  fetchTtsRecentColors,
+  rememberTtsRecentColors,
 } from '@/lib/api'
 import { isListableArmy } from '@/lib/army'
 import { normalizeArmyListCode } from '@/lib/armyList'
@@ -43,6 +46,7 @@ const emit = defineEmits<{
 
 const { setCustomSide } = useAppSidePanel()
 const { armies, ensureLoaded: ensureArmies } = useArmies()
+const { isAuthenticated } = useAuth()
 
 const code = ref('')
 const preferredPainter = ref('')
@@ -59,6 +63,8 @@ const sectorProfiles = ref<TtsProfileSummary[]>([])
 const bagName = ref('')
 const colorG1 = ref('FFFFFF')
 const colorG2 = ref('FFFFFF')
+const recentG1 = ref<string[]>([])
+const recentG2 = ref<string[]>([])
 const distanceUnit = ref<'cm' | 'inch'>('cm')
 const downloading = ref(false)
 
@@ -460,6 +466,36 @@ function chooseFromCatalog(figurine: TtsFigurine) {
   closePicker()
 }
 
+async function loadRecentColors() {
+  if (!isAuthenticated.value) {
+    recentG1.value = []
+    recentG2.value = []
+    return
+  }
+  try {
+    const colors = await fetchTtsRecentColors()
+    recentG1.value = colors.g1
+    recentG2.value = colors.g2
+  } catch {
+    recentG1.value = []
+    recentG2.value = []
+  }
+}
+
+async function persistRecentColors() {
+  if (!isAuthenticated.value) return
+  try {
+    const colors = await rememberTtsRecentColors({
+      color_g1: colorG1.value,
+      color_g2: colorG2.value,
+    })
+    recentG1.value = colors.g1
+    recentG2.value = colors.g2
+  } catch {
+    /* ignore: le téléchargement du sac reste prioritaire */
+  }
+}
+
 async function downloadBag() {
   if (!result.value || downloading.value) return
   const bagPicks = result.value.entries.flatMap((entry) => {
@@ -500,6 +536,7 @@ async function downloadBag() {
       new Blob([JSON.stringify(object, null, 2)], { type: 'application/json' }),
       bagFilename(bagName.value || result.value.name || 'liste-tts'),
     )
+    await persistRecentColors()
     toast.success('Sac TTS téléchargé')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Impossible de télécharger le sac')
@@ -507,6 +544,14 @@ async function downloadBag() {
     downloading.value = false
   }
 }
+
+watch(isAuthenticated, () => {
+  void loadRecentColors()
+})
+
+onMounted(() => {
+  void loadRecentColors()
+})
 
 async function launch() {
   const normalized = normalizeArmyListCode(code.value)
@@ -787,10 +832,36 @@ async function launch() {
           <div class="space-y-2">
             <p class="text-sm font-medium">Couleur G1</p>
             <ColorPicker v-model="colorG1" />
+            <div v-if="recentG1.length" class="flex flex-wrap gap-1.5">
+              <button
+                v-for="hex in recentG1"
+                :key="`g1-${hex}`"
+                type="button"
+                class="size-7 rounded-md border border-border shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :class="colorG1.toUpperCase() === hex ? 'ring-2 ring-ring ring-offset-1 ring-offset-background' : 'hover:scale-105'"
+                :style="{ backgroundColor: `#${hex}` }"
+                :title="`#${hex}`"
+                :aria-label="`Couleur récente G1 #${hex}`"
+                @click="colorG1 = hex"
+              />
+            </div>
           </div>
           <div class="space-y-2">
             <p class="text-sm font-medium">Couleur G2</p>
             <ColorPicker v-model="colorG2" />
+            <div v-if="recentG2.length" class="flex flex-wrap gap-1.5">
+              <button
+                v-for="hex in recentG2"
+                :key="`g2-${hex}`"
+                type="button"
+                class="size-7 rounded-md border border-border shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :class="colorG2.toUpperCase() === hex ? 'ring-2 ring-ring ring-offset-1 ring-offset-background' : 'hover:scale-105'"
+                :style="{ backgroundColor: `#${hex}` }"
+                :title="`#${hex}`"
+                :aria-label="`Couleur récente G2 #${hex}`"
+                @click="colorG2 = hex"
+              />
+            </div>
           </div>
           <div class="space-y-1.5">
             <p class="text-sm font-medium">Unités de distance</p>
@@ -913,38 +984,17 @@ async function launch() {
               <AlertTitle>Erreur</AlertTitle>
               <AlertDescription>{{ pickerError }}</AlertDescription>
             </Alert>
-            <!-- Hauteur fixe = 3 lignes de figs (placeholder invisible), pour éviter le reflow à la recherche. -->
-            <div class="relative shrink-0">
-              <div
-                class="invisible grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5"
-                aria-hidden="true"
-              >
-                <div
-                  v-for="n in 15"
-                  :key="n"
-                  class="flex flex-col overflow-hidden"
-                  :class="{
-                    'max-sm:hidden': n > 9,
-                    'max-md:hidden': n > 12,
-                  }"
-                >
-                  <div class="aspect-square w-full" />
-                  <div class="space-y-0.5 p-1.5">
-                    <p class="truncate text-xs font-medium">&nbsp;</p>
-                    <p class="truncate text-[11px]">&nbsp;</p>
-                  </div>
-                </div>
-              </div>
-              <div class="absolute inset-0 overflow-y-auto">
+            <div class="relative min-h-0 flex-1 overflow-hidden">
+              <div class="h-full overflow-y-auto">
                 <p
                   v-if="pickerLoading"
-                  class="text-muted-foreground flex h-full items-center justify-center text-sm"
+                  class="text-muted-foreground flex h-full min-h-40 items-center justify-center text-sm"
                 >
                   Chargement…
                 </p>
                 <p
                   v-else-if="!pickerFiltered.length"
-                  class="text-muted-foreground flex h-full items-center justify-center text-sm"
+                  class="text-muted-foreground flex h-full min-h-40 items-center justify-center text-sm"
                 >
                   Aucune figurine en S{{ requiredSilhouetteSize }}.
                 </p>

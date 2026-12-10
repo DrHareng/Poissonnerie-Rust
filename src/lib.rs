@@ -13,6 +13,7 @@ pub mod import_coupe;
 pub mod match_record;
 pub mod migrate;
 pub mod player;
+pub mod player_color_choice;
 pub mod report_template;
 pub mod scenario;
 pub mod scenario_pack;
@@ -51,6 +52,7 @@ pub use match_record::{
     MatchRecord, MatchReport, MatchScores, MatchStatus, RecentMatchReport, ReportStatus,
 };
 pub use player::{apply_match, MatchOutcome, Player, RatingUpdate, DEFAULT_RATING};
+pub use player_color_choice::PlayerColorChoiceStore;
 pub use report_template::{ReportTemplate, ReportTemplateStore};
 pub use scenario::{strip_scenario_prefix, Scenario, ScenarioStore};
 pub use site_content::{SiteContent, SiteContentStore, RESSOURCES_KEY};

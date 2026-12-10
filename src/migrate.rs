@@ -1809,6 +1809,18 @@ fn migrate_tts_maps(conn: &Connection) -> Result<()> {
             ON tts_map_variants(map_id);
         CREATE INDEX IF NOT EXISTS idx_tts_map_variants_scenario
             ON tts_map_variants(scenario_id);
+
+        CREATE TABLE IF NOT EXISTS player_color_choice (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            player_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            groupe INTEGER NOT NULL CHECK (groupe IN (1, 2)),
+            color TEXT NOT NULL,
+            incr INTEGER NOT NULL CHECK (incr >= 1),
+            UNIQUE (player_id, groupe, color)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_player_color_choice_recent
+            ON player_color_choice(player_id, groupe, incr DESC);
         ",
     )?;
     add_column_if_missing(

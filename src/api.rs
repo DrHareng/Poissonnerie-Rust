@@ -42,6 +42,7 @@ pub struct AppState {
     pub dauphine: Arc<DauphineStore>,
     pub scenarios: Arc<ScenarioStore>,
     pub report_templates: Arc<ReportTemplateStore>,
+    pub player_color_choices: Arc<crate::player_color_choice::PlayerColorChoiceStore>,
     pub site_content: Arc<SiteContentStore>,
     pub tts_maps: Arc<TtsMapStore>,
     pub tts_figurines: Arc<crate::tts_figurine::TtsFigurineStore>,
@@ -2965,6 +2966,8 @@ pub fn default_state() -> anyhow::Result<AppState> {
     let dauphine = DauphineStore::open(&db_path)?;
     let scenarios = ScenarioStore::open(&db_path)?;
     let report_templates = ReportTemplateStore::open(&db_path)?;
+    let player_color_choices =
+        crate::player_color_choice::PlayerColorChoiceStore::open(&db_path)?;
     let site_content = SiteContentStore::open(&db_path)?;
     let tts_maps = TtsMapStore::open(&db_path)?;
     let content_updates = ContentUpdateStore::open(&db_path)?;
@@ -2978,6 +2981,7 @@ pub fn default_state() -> anyhow::Result<AppState> {
         dauphine: Arc::new(dauphine),
         scenarios: Arc::new(scenarios),
         report_templates: Arc::new(report_templates),
+        player_color_choices: Arc::new(player_color_choices),
         site_content: Arc::new(site_content),
         tts_maps: Arc::new(tts_maps),
         tts_figurines: Arc::new(crate::tts_figurine::TtsFigurineStore::open(&db_path)?),

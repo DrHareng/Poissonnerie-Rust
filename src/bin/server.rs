@@ -55,6 +55,7 @@ async fn main() -> Result<()> {
         dauphine: Arc::new(poissonnerie_elo::DauphineStore::open(&args.db)?),
         scenarios: Arc::new(poissonnerie_elo::ScenarioStore::open(&args.db)?),
         report_templates: Arc::new(poissonnerie_elo::ReportTemplateStore::open(&args.db)?),
+        player_color_choices: Arc::new(poissonnerie_elo::PlayerColorChoiceStore::open(&args.db)?),
         site_content: Arc::new(poissonnerie_elo::SiteContentStore::open(&args.db)?),
         tts_maps: Arc::new(poissonnerie_elo::TtsMapStore::open(&args.db)?),
         tts_figurines: Arc::new(poissonnerie_elo::tts_figurine::TtsFigurineStore::open(
