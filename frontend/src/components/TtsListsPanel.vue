@@ -914,7 +914,7 @@ async function launch() {
         aria-labelledby="tts-list-fig-picker-title"
         @click="onPickerBackdrop"
       >
-        <Card class="player-detail-modal neon-panel flex max-h-[min(85vh,52rem)] w-full max-w-5xl! flex-col overflow-hidden!">
+        <Card class="player-detail-modal neon-panel flex max-h-[min(85vh,52rem)] min-h-0 w-full max-w-5xl! flex-col overflow-hidden!">
           <CardHeader class="relative shrink-0 pr-12">
             <CardTitle id="tts-list-fig-picker-title">
               Choisir une figurine
@@ -984,53 +984,51 @@ async function launch() {
               <AlertTitle>Erreur</AlertTitle>
               <AlertDescription>{{ pickerError }}</AlertDescription>
             </Alert>
-            <div class="relative min-h-0 flex-1 overflow-hidden">
-              <div class="h-full overflow-y-auto">
-                <p
-                  v-if="pickerLoading"
-                  class="text-muted-foreground flex h-full min-h-40 items-center justify-center text-sm"
+            <div class="min-h-0 flex-1 overflow-y-auto">
+              <p
+                v-if="pickerLoading"
+                class="text-muted-foreground flex min-h-40 items-center justify-center text-sm"
+              >
+                Chargement…
+              </p>
+              <p
+                v-else-if="!pickerFiltered.length"
+                class="text-muted-foreground flex min-h-40 items-center justify-center text-sm"
+              >
+                Aucune figurine en S{{ requiredSilhouetteSize }}.
+              </p>
+              <div
+                v-else
+                class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5"
+              >
+                <button
+                  v-for="figurine in pickerFiltered"
+                  :key="figurine.id"
+                  type="button"
+                  class="border-border hover:border-foreground/40 focus-visible:ring-ring flex flex-col overflow-hidden rounded-md border text-left transition focus-visible:outline-none focus-visible:ring-2"
+                  @click="chooseFromCatalog(figurine)"
                 >
-                  Chargement…
-                </p>
-                <p
-                  v-else-if="!pickerFiltered.length"
-                  class="text-muted-foreground flex h-full min-h-40 items-center justify-center text-sm"
-                >
-                  Aucune figurine en S{{ requiredSilhouetteSize }}.
-                </p>
-                <div
-                  v-else
-                  class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5"
-                >
-                  <button
-                    v-for="figurine in pickerFiltered"
-                    :key="figurine.id"
-                    type="button"
-                    class="border-border hover:border-foreground/40 focus-visible:ring-ring flex flex-col overflow-hidden rounded-md border text-left transition focus-visible:outline-none focus-visible:ring-2"
-                    @click="chooseFromCatalog(figurine)"
-                  >
-                    <div class="bg-muted aspect-square w-full overflow-hidden">
-                      <img
-                        v-if="photoSrc(figurine)"
-                        :src="photoSrc(figurine)"
-                        :alt="figurine.nom"
-                        class="size-full object-cover"
-                      >
-                      <div
-                        v-else
-                        class="text-muted-foreground flex size-full items-center justify-center text-xs"
-                      >
-                        Pas de photo
-                      </div>
+                  <div class="bg-muted aspect-square w-full overflow-hidden">
+                    <img
+                      v-if="photoSrc(figurine)"
+                      :src="photoSrc(figurine)"
+                      :alt="figurine.nom"
+                      class="size-full object-cover"
+                    >
+                    <div
+                      v-else
+                      class="text-muted-foreground flex size-full items-center justify-center text-xs"
+                    >
+                      Pas de photo
                     </div>
-                    <div class="space-y-0.5 p-1.5">
-                      <p class="truncate text-xs font-medium">{{ figurine.nom }}</p>
-                      <p class="text-muted-foreground truncate text-[11px]">
-                        {{ figurine.painter || '—' }} · {{ figurine.loadout || '—' }}
-                      </p>
-                    </div>
-                  </button>
-                </div>
+                  </div>
+                  <div class="space-y-0.5 p-1.5">
+                    <p class="truncate text-xs font-medium">{{ figurine.nom }}</p>
+                    <p class="text-muted-foreground truncate text-[11px]">
+                      {{ figurine.painter || '—' }} · {{ figurine.loadout || '—' }}
+                    </p>
+                  </div>
+                </button>
               </div>
             </div>
           </CardContent>
