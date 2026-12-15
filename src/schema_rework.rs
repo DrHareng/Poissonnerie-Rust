@@ -939,11 +939,11 @@ BEGIN
         -- qui porte les joueurs, et un save du classement supprime les matchs
         -- `completed` absents de la mémoire.
         status = CASE
-            WHEN NEW.status IN ('submitted', 'confirmed')
-             AND NOT (
-                COALESCE(NEW.is_forfeit, 0) != 0
-                AND COALESCE(status, '') = 'to_be_played'
-             ) THEN 'completed'
+            -- Forfait : ne jamais clôturer le placeholder, sinon un save du
+            -- classement peut supprimer la seule ligne qui porte les noms.
+            WHEN COALESCE(NEW.is_forfeit, 0) != 0
+             AND COALESCE(status, '') = 'to_be_played' THEN status
+            WHEN NEW.status IN ('submitted', 'confirmed') THEN 'completed'
             ELSE status
         END,
         recorded_at = CASE

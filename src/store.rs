@@ -303,11 +303,44 @@ impl Leaderboard {
             }
         };
 
+        // Un forfait peut clôturer un placeholder hors mémoire : ne pas l'effacer,
+        // sinon le match de tournoi perd ses joueurs (« ? »).
+        let board_match_ids: HashSet<i64> = self
+            .matches
+            .iter()
+            .map(|record| record.id as i64)
+            .collect();
+        let preserve_linked_ids: Vec<i64> = elo_links
+            .iter()
+            .map(|(_, match_id)| *match_id)
+            .filter(|match_id| !board_match_ids.contains(match_id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+
         tx.execute("DELETE FROM match_reports", [])?;
-        tx.execute(
-            "DELETE FROM matches WHERE COALESCE(status, '') != 'to_be_played'",
-            [],
-        )?;
+        if preserve_linked_ids.is_empty() {
+            tx.execute(
+                "DELETE FROM matches WHERE COALESCE(status, '') != 'to_be_played'",
+                [],
+            )?;
+        } else {
+            let placeholders = preserve_linked_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                &format!(
+                    "
+                    DELETE FROM matches
+                    WHERE COALESCE(status, '') != 'to_be_played'
+                      AND id NOT IN ({placeholders})
+                    "
+                ),
+                [],
+            )?;
+        }
 
         // Si un placeholder `to_be_played` occupe un id que le board va réécrire
         // (ancien bug d'allocation), le retirer pour éviter UNIQUE(matches.id),
