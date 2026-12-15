@@ -303,11 +303,44 @@ impl Leaderboard {
             }
         };
 
+        // Un forfait peut clôturer un placeholder hors mémoire : ne pas l'effacer,
+        // sinon le match de tournoi perd ses joueurs (« ? »).
+        let board_match_ids: HashSet<i64> = self
+            .matches
+            .iter()
+            .map(|record| record.id as i64)
+            .collect();
+        let preserve_linked_ids: Vec<i64> = elo_links
+            .iter()
+            .map(|(_, match_id)| *match_id)
+            .filter(|match_id| !board_match_ids.contains(match_id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+
         tx.execute("DELETE FROM match_reports", [])?;
-        tx.execute(
-            "DELETE FROM matches WHERE COALESCE(status, '') != 'to_be_played'",
-            [],
-        )?;
+        if preserve_linked_ids.is_empty() {
+            tx.execute(
+                "DELETE FROM matches WHERE COALESCE(status, '') != 'to_be_played'",
+                [],
+            )?;
+        } else {
+            let placeholders = preserve_linked_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                &format!(
+                    "
+                    DELETE FROM matches
+                    WHERE COALESCE(status, '') != 'to_be_played'
+                      AND id NOT IN ({placeholders})
+                    "
+                ),
+                [],
+            )?;
+        }
 
         // Si un placeholder `to_be_played` occupe un id que le board va réécrire
         // (ancien bug d'allocation), le retirer pour éviter UNIQUE(matches.id),
@@ -1447,6 +1480,44 @@ impl Leaderboard {
         record.recorded_at = now_unix();
 
         Ok(record.clone())
+    }
+
+    /// Ferme une partie de tournoi encore ouverte, sans toucher à l'Elo.
+    /// La ligne reste en base : c'est elle qui porte les noms des joueurs.
+    pub fn seal_linked_forfeit(
+        &mut self,
+        id: u64,
+        outcome: Option<MatchOutcome>,
+        scores: MatchScores,
+    ) -> bool {
+        let Some(record) = self.matches.iter_mut().find(|record| record.id == id) else {
+            return false;
+        };
+        if record.status != MatchStatus::InProgress || record.counts_for_elo {
+            return false;
+        }
+        record.status = MatchStatus::Completed;
+        record.outcome = outcome;
+        record.player1_objectives = scores.player1_objectives;
+        record.player1_survivors = scores.player1_survivors;
+        record.player2_objectives = scores.player2_objectives;
+        record.player2_survivors = scores.player2_survivors;
+        record.counts_for_elo = false;
+        record.partie_step = Some("resultat".to_string());
+        true
+    }
+
+    /// Retire une partie non classée de la mémoire, sans l'effacer de la base.
+    /// Sert à l'annulation d'un forfait : la ligne redevient un placeholder.
+    pub fn forget_unranked_match(&mut self, id: u64) -> bool {
+        let Some(index) = self.matches.iter().position(|record| record.id == id) else {
+            return false;
+        };
+        if self.matches[index].counts_for_elo {
+            return false;
+        }
+        self.matches.remove(index);
+        true
     }
 
     /// Corrige le score d'un match terminé (hors tournoi). Ajuste ELO / V-N-D si besoin.
