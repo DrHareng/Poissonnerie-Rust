@@ -2708,6 +2708,24 @@ impl TournamentStore {
             ",
             params![TournamentMatchStatus::Scheduled.as_str(), match_id],
         )?;
+        // La ligne liée porte les joueurs. Un forfait a pu la clôturer :
+        // on la remet jouable, sans effacer les noms.
+        conn.execute(
+            "
+            UPDATE matches SET
+                status = 'to_be_played',
+                outcome = '',
+                player1_objectives = 0,
+                player2_objectives = 0,
+                player1_survivors = 0,
+                player2_survivors = 0
+            WHERE id = (
+                SELECT match_id FROM tournament_match_rows WHERE id = ?1
+            )
+              AND COALESCE(counts_for_elo, 0) = 0
+            ",
+            params![match_id],
+        )?;
         drop(conn);
 
         // Si le forfait était confirmé en arbre, reconstruire la progression.
@@ -6345,6 +6363,88 @@ mod tests {
             .unwrap()
         };
         assert_eq!(placeholder_left, 0);
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn forfeit_keeps_players_and_relinks_a_detached_match() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_path = std::env::temp_dir().join(format!("poissonnerie-ff-players-{suffix}.db"));
+        let _ = fs::remove_file(&db_path);
+        let store = TournamentStore::open(&db_path).unwrap();
+        let tournament = store
+            .create(&CreateTournamentRequest {
+                name: "Forfait joueurs".into(),
+                bracket_format: "round_of_16".into(),
+            })
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "
+                INSERT INTO tournament_matches (
+                    tournament_id, phase, status, player1, player2
+                ) VALUES (?1, 'pool', 'scheduled', 'Alice', 'Bob')
+                ",
+                params![tournament.id],
+            )
+            .unwrap();
+        }
+        let tm_id = {
+            let conn = store.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT id FROM tournament_match_rows WHERE tournament_id = ?1",
+                params![tournament.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+
+        let forfeited = store
+            .declare_forfeit(tm_id, "Bob", 1, true, None)
+            .unwrap();
+        assert_eq!(forfeited.player1.as_deref(), Some("Alice"));
+        assert_eq!(forfeited.player2.as_deref(), Some("Bob"));
+        assert!(forfeited.elo_match_id.is_none());
+
+        let board = crate::store::Leaderboard::load(&db_path).unwrap();
+        board.save(&db_path).unwrap();
+        let after_save = store.get_match(tm_id).unwrap().unwrap();
+        assert_eq!(after_save.player1.as_deref(), Some("Alice"));
+        assert_eq!(after_save.player2.as_deref(), Some("Bob"));
+
+        let cancelled = store.cancel_forfeit(tm_id, true).unwrap();
+        assert_eq!(cancelled.player1.as_deref(), Some("Alice"));
+        assert_eq!(cancelled.player2.as_deref(), Some("Bob"));
+        assert!(!cancelled.is_forfeit);
+        assert_eq!(cancelled.status, TournamentMatchStatus::Scheduled);
+
+        let confirmed = store
+            .declare_forfeit(tm_id, "Alice", 1, true, None)
+            .and_then(|_| store.confirm_match(tm_id, 2, true, None, 32.0))
+            .unwrap();
+        assert_eq!(confirmed.player1.as_deref(), Some("Alice"));
+        assert_eq!(confirmed.player2.as_deref(), Some("Bob"));
+        assert_eq!(confirmed.status, TournamentMatchStatus::Confirmed);
+
+        // Ancien bug : elo_match_id = NULL détachait la ligne et effaçait les joueurs.
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE tournament_match_rows SET match_id = NULL, status = 'scheduled', is_forfeit = 0 WHERE id = ?1",
+                params![tm_id],
+            )
+            .unwrap();
+        }
+        drop(store);
+        let store = TournamentStore::open(&db_path).unwrap();
+        let restored = store.get_match(tm_id).unwrap().unwrap();
+        assert_eq!(restored.player1.as_deref(), Some("Alice"));
+        assert_eq!(restored.player2.as_deref(), Some("Bob"));
 
         let _ = fs::remove_file(db_path);
     }

@@ -2018,18 +2018,24 @@ async fn forfeit_tournament_match(
         )
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
-    // Abandonner une partie en cours liée.
+    // Ne pas mettre elo_match_id à NULL : les noms des joueurs sont sur la
+    // ligne `matches`. La détacher les remplace par « ? » et fait échouer
+    // la confirmation (« joueur manquant »). L'annulation ne peut pas les
+    // retrouver. On ferme seulement une partie vraiment en cours, sans Elo.
     if let Some(elo_id) = tm.elo_match_id {
         let mut board = state.board.lock().unwrap();
-        if board
-            .get_match(elo_id)
-            .is_some_and(|m| m.status == crate::match_record::MatchStatus::InProgress)
-        {
-            let _ = board.delete_match(elo_id);
+        if board.seal_linked_forfeit(
+            elo_id,
+            tm.outcome,
+            MatchScores {
+                player1_objectives: tm.player1_objectives,
+                player1_survivors: tm.player1_survivors,
+                player2_objectives: tm.player2_objectives,
+                player2_survivors: tm.player2_survivors,
+            },
+        ) {
             let _ = board.save(&state.db_path);
         }
-        drop(board);
-        let _ = state.tournaments.set_elo_match_id(id, None);
     }
 
     Ok(Json(
@@ -2043,11 +2049,21 @@ async fn cancel_tournament_forfeit(
     Path(id): Path<i64>,
 ) -> Result<Json<crate::tournament::TournamentMatch>, ApiError> {
     require_admin(&state, &session).await?;
-    state
+    let linked = state
+        .tournaments
+        .linked_match_row(id)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let tm = state
         .tournaments
         .cancel_forfeit(id, true)
-        .map(Json)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    if let Some((elo_id, _)) = linked {
+        let mut board = state.board.lock().unwrap();
+        if board.forget_unranked_match(elo_id) {
+            let _ = board.save(&state.db_path);
+        }
+    }
+    Ok(Json(tm))
 }
 
 async fn unplayed_tournament_match(

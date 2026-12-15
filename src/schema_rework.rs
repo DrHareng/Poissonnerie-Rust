@@ -114,6 +114,7 @@ fn upgrade_rework(conn: &Connection) -> Result<()> {
         ",
     )?;
     conn.execute_batch(MATCH_TRIGGERS)?;
+    relink_detached_tournament_players(conn)?;
     if column_exists(conn, "units", "id")? {
         conn.execute_batch(
             "
@@ -933,9 +934,16 @@ BEGIN
         player2_army_list_id = NEW.player2_army_list_id,
         tournament_id = NEW.tournament_id,
         tournament_phase = NEW.phase,
-        -- Clôturer la partie liée dès qu'un résultat tournoi est saisi / confirmé.
+        -- Clôturer une partie réellement commencée. Un forfait sur un simple
+        -- placeholder `to_be_played` doit le laisser en place : c'est cette ligne
+        -- qui porte les joueurs, et un save du classement supprime les matchs
+        -- `completed` absents de la mémoire.
         status = CASE
-            WHEN NEW.status IN ('submitted', 'confirmed') THEN 'completed'
+            WHEN NEW.status IN ('submitted', 'confirmed')
+             AND NOT (
+                COALESCE(NEW.is_forfeit, 0) != 0
+                AND COALESCE(status, '') = 'to_be_played'
+             ) THEN 'completed'
             ELSE status
         END,
         recorded_at = CASE
@@ -1001,6 +1009,103 @@ BEGIN
       );
 END;
 "#;
+
+/// Un forfait détachait `match_id` et les joueurs disparaissaient (« ? »).
+/// La ligne `matches` existe encore : on la rattache s'il n'y a qu'un trou
+/// dans la même phase. Plusieurs trous (places d'arbre vides) : on ne devine pas.
+fn relink_detached_tournament_players(conn: &Connection) -> Result<()> {
+    let table_exists: bool = conn
+        .query_row(
+            "
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'tournament_match_rows'
+            ",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !table_exists {
+        return Ok(());
+    }
+
+    let mut stmt = conn.prepare(
+        "
+        SELECT m.id, m.tournament_id, COALESCE(m.tournament_phase, '')
+        FROM matches m
+        WHERE m.tournament_id IS NOT NULL
+          AND m.player1 IS NOT NULL AND trim(m.player1) != ''
+          AND m.player2 IS NOT NULL AND trim(m.player2) != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM tournament_match_rows t WHERE t.match_id = m.id
+          )
+        ",
+    )?;
+    let orphans: Vec<(i64, i64, String)> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    for (match_id, tournament_id, phase) in orphans {
+        let mut slots = conn.prepare(
+            "
+            SELECT id, status, is_forfeit
+            FROM tournament_match_rows
+            WHERE tournament_id = ?1 AND phase = ?2 AND match_id IS NULL
+            ",
+        )?;
+        let candidates: Vec<(i64, String, i64)> = slots
+            .query_map(params![tournament_id, phase], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(slots);
+        if candidates.len() != 1 {
+            continue;
+        }
+        let (slot_id, tm_status, is_forfeit) = &candidates[0];
+        conn.execute(
+            "
+            UPDATE tournament_match_rows
+            SET match_id = ?1
+            WHERE id = ?2 AND match_id IS NULL
+            ",
+            params![match_id, slot_id],
+        )?;
+        if *is_forfeit != 0 || tm_status == "scheduled" {
+            if tm_status == "scheduled" && *is_forfeit == 0 {
+                conn.execute(
+                    "
+                    UPDATE matches SET
+                        status = 'to_be_played',
+                        outcome = '',
+                        player1_objectives = 0,
+                        player2_objectives = 0,
+                        player1_survivors = 0,
+                        player2_survivors = 0
+                    WHERE id = ?1 AND COALESCE(counts_for_elo, 0) = 0
+                    ",
+                    params![match_id],
+                )?;
+            } else {
+                conn.execute(
+                    "
+                    UPDATE matches SET status = 'to_be_played'
+                    WHERE id = ?1 AND COALESCE(counts_for_elo, 0) = 0
+                    ",
+                    params![match_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
 
 fn rework_tts(conn: &Connection) -> Result<()> {
     let kind: Option<String> = conn

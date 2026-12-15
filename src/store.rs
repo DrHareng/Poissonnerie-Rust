@@ -1449,6 +1449,44 @@ impl Leaderboard {
         Ok(record.clone())
     }
 
+    /// Ferme une partie de tournoi encore ouverte, sans toucher à l'Elo.
+    /// La ligne reste en base : c'est elle qui porte les noms des joueurs.
+    pub fn seal_linked_forfeit(
+        &mut self,
+        id: u64,
+        outcome: Option<MatchOutcome>,
+        scores: MatchScores,
+    ) -> bool {
+        let Some(record) = self.matches.iter_mut().find(|record| record.id == id) else {
+            return false;
+        };
+        if record.status != MatchStatus::InProgress || record.counts_for_elo {
+            return false;
+        }
+        record.status = MatchStatus::Completed;
+        record.outcome = outcome;
+        record.player1_objectives = scores.player1_objectives;
+        record.player1_survivors = scores.player1_survivors;
+        record.player2_objectives = scores.player2_objectives;
+        record.player2_survivors = scores.player2_survivors;
+        record.counts_for_elo = false;
+        record.partie_step = Some("resultat".to_string());
+        true
+    }
+
+    /// Retire une partie non classée de la mémoire, sans l'effacer de la base.
+    /// Sert à l'annulation d'un forfait : la ligne redevient un placeholder.
+    pub fn forget_unranked_match(&mut self, id: u64) -> bool {
+        let Some(index) = self.matches.iter().position(|record| record.id == id) else {
+            return false;
+        };
+        if self.matches[index].counts_for_elo {
+            return false;
+        }
+        self.matches.remove(index);
+        true
+    }
+
     /// Corrige le score d'un match terminé (hors tournoi). Ajuste ELO / V-N-D si besoin.
     pub fn correct_match(
         &mut self,
