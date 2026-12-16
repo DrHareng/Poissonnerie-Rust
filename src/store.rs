@@ -4085,6 +4085,15 @@ mod tests {
         let placeholder = tournaments.linked_match_row(tm_id).unwrap().unwrap();
         assert_eq!(placeholder.1, "to_be_played");
 
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE matches SET scenario_id = 42 WHERE id = ?1",
+                params![placeholder.0 as i64],
+            )
+            .unwrap();
+        }
+
         tournaments
             .promote_to_be_played_match(
                 placeholder.0,
@@ -4098,9 +4107,14 @@ mod tests {
             .unwrap();
 
         board = Leaderboard::load(&path).unwrap();
-        assert!(board.get_match(placeholder.0).is_some());
+        let started = board.get_match(placeholder.0).unwrap();
+        assert_eq!(
+            started.partie_step.as_deref(),
+            Some("secondaires"),
+            "un match de coupe avec scénario s'ouvre sur les secondaires"
+        );
 
-        for step in ["scenario", "secondaires", "lieutenant", "resultat"] {
+        for step in ["scenario", "secondaires", "choix", "lieutenant", "resultat"] {
             board
                 .update_in_progress_match(
                     placeholder.0,

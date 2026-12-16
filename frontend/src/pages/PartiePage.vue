@@ -27,6 +27,7 @@ import type {
 } from '@/types/elo'
 import PartieStepJoueurs from '@/components/partie/PartieStepJoueurs.vue'
 import PartieStepLieutenant from '@/components/partie/PartieStepLieutenant.vue'
+import PartieStepModeSecondaires from '@/components/partie/PartieStepModeSecondaires.vue'
 import PartieStepResultat from '@/components/partie/PartieStepResultat.vue'
 import PartieStepScenario from '@/components/partie/PartieStepScenario.vue'
 import PartieStepSecondaires from '@/components/partie/PartieStepSecondaires.vue'
@@ -41,6 +42,7 @@ import { useNetworkStatus } from '@/composables/useNetworkStatus'
 import {
   usePartieFlow,
   type PartieStep,
+  type SecondaryDrawMode,
 } from '@/composables/usePartieFlow'
 import type { PartieLieutenant } from '@/lib/lieutenantRoll'
 import { COMBAT_ESPRIT_SLUG } from '@/lib/combatEspritDraft'
@@ -298,7 +300,7 @@ const canShowMission = computed(
     myPlayerSlot.value != null &&
     (step.value === 'lieutenant' ||
       step.value === 'resultat' ||
-      step.value === 'secondaires'),
+      step.value === 'choix'),
 )
 
 const myMissionSlugs = computed(() => {
@@ -382,6 +384,59 @@ function redirectSpectatorToMatchPage(record: MatchRecord) {
   return true
 }
 
+function hasSecondaryProgress(record: MatchRecord) {
+  const p1 = record.player1_secondary_slugs ?? []
+  const p2 = record.player2_secondary_slugs ?? []
+  return (
+    p1.length > 0
+    || p2.length > 0
+    || Boolean(record.player1_chosen_secondary)
+    || Boolean(record.player2_chosen_secondary)
+    || (record.secondary_pool_slugs?.length ?? 0) > 0
+  )
+}
+
+/** Étape à afficher. Un match de coupe déjà renseigné ouvre les secondaires, pas joueurs/scénario. */
+function resumeStepFor(record: MatchRecord): PartieStep {
+  const stored = (record.partie_step as PartieStep | null) ?? 'scenario'
+  const custom = Boolean(record.scenario_other && record.scenario_id == null)
+  const fromPack = scenarios.value.find((item) => item.id === record.scenario_id)
+  const combat = fromPack?.slug === COMBAT_ESPRIT_SLUG
+  const hasScenario = record.scenario_id != null || Boolean(record.scenario_other?.trim())
+  const progress = hasSecondaryProgress(record)
+
+  if ((stored === 'secondaires' || stored === 'choix') && custom) return 'lieutenant'
+  if (stored === 'secondaires' && (combat || progress)) return 'choix'
+
+  const early = stored === 'joueurs' || stored === 'scenario'
+  if (record.tournament_id && early && !record.lieutenant_winner) {
+    if (!hasScenario) return 'scenario'
+    if (custom) return 'lieutenant'
+    if (combat || progress) return 'choix'
+    return 'secondaires'
+  }
+
+  return STEPS.includes(stored) ? stored : 'scenario'
+}
+
+function inferDrawMode(record: MatchRecord, resume: PartieStep): SecondaryDrawMode {
+  const fromPack = scenarios.value.find((item) => item.id === record.scenario_id)
+  if (fromPack?.slug === COMBAT_ESPRIT_SLUG) return 'draw'
+  const p1 = record.player1_secondary_slugs ?? []
+  const p2 = record.player2_secondary_slugs ?? []
+  if (p1.length === 3 && p2.length === 3) return 'draw'
+  if (
+    resume === 'choix'
+    || p1.length === 1
+    || p2.length === 1
+    || record.player1_chosen_secondary
+    || record.player2_chosen_secondary
+  ) {
+    return 'manual'
+  }
+  return 'draw'
+}
+
 function hydrateFromMatch(record: MatchRecord) {
   setMatchId(record.id)
   if (record.client_uuid) setClientUuid(record.client_uuid)
@@ -423,8 +478,7 @@ function hydrateFromMatch(record: MatchRecord) {
       record.player2_chosen_secondary ?? null,
       record.secondary_pool_slugs ?? [],
     )
-    // Tirage auto = exactement 3+3 ; sinon saisie manuelle (1 choisi, ou encore vide).
-    setSecondaryDrawMode(p1.length === 3 && p2.length === 3 ? 'draw' : 'manual')
+    setSecondaryDrawMode(inferDrawMode(record, resumeStepFor(record)))
   }
 
   if (
@@ -449,12 +503,8 @@ function hydrateFromMatch(record: MatchRecord) {
     }
   }
 
-  const resumeStep = (record.partie_step as PartieStep | null) ?? 'scenario'
-  if (resumeStep === 'secondaires' && record.scenario_other && !record.scenario_id) {
-    goTo('lieutenant')
-  } else if (STEPS.includes(resumeStep)) {
-    goTo(resumeStep)
-  }
+  const resumeStep = resumeStepFor(record)
+  if (STEPS.includes(resumeStep)) goTo(resumeStep)
 }
 
 async function loadData() {
@@ -595,7 +645,6 @@ async function onJoueursNext(payload: {
   army2: number
   adversaire?: string
   counts_for_elo: boolean
-  secondary_draw_mode: 'draw' | 'manual'
 }) {
   if (!isAuthenticated.value || !currentPlayer.value) {
     toast.error('Connectez-vous pour démarrer une partie.')
@@ -611,22 +660,13 @@ async function onJoueursNext(payload: {
   const player1Name = currentPlayer.value.name
   saving.value = true
   try {
-    setSecondaryDrawMode(payload.secondary_draw_mode)
     setAdversaire(payload.adversaire ?? null)
     setCountsForElo(payload.counts_for_elo)
     if (!clientUuid.value) setClientUuid(newClientUuid())
     if (!matchId.value) {
-      const drawn =
-        payload.secondary_draw_mode === 'draw'
-          ? drawSecondarySlugs()
-          : { player1: [] as string[], player2: [] as string[] }
       setJoueurs(player1Name, payload.army1, payload.player2, payload.army2)
-      setSecondaries(drawn.player1, drawn.player2)
-      persistDraft({
-        partie_step: 'scenario',
-        player1_secondary_slugs: drawn.player1,
-        player2_secondary_slugs: drawn.player2,
-      })
+      setSecondaries([], [])
+      persistDraft({ partie_step: 'scenario' })
 
       if (!isOnline.value) {
         await router.replace({
@@ -642,18 +682,14 @@ async function onJoueursNext(payload: {
         player2: payload.player2,
         player1_army_id: payload.army1,
         player2_army_id: payload.army2,
-        player1_secondary_slugs: drawn.player1,
-        player2_secondary_slugs: drawn.player2,
+        player1_secondary_slugs: [],
+        player2_secondary_slugs: [],
         counts_for_elo: payload.counts_for_elo,
         adversaire: payload.adversaire,
         client_uuid: clientUuid.value!,
       })
       setMatchId(record.id)
       if (record.client_uuid) setClientUuid(record.client_uuid)
-      setSecondaries(
-        record.player1_secondary_slugs ?? drawn.player1,
-        record.player2_secondary_slugs ?? drawn.player2,
-      )
       persistDraft({ server_id: record.id, partie_step: 'scenario' })
       await router.replace({ name: 'partie-resume', params: { id: String(record.id) } })
     } else {
@@ -709,8 +745,12 @@ async function saveProgress(
 async function onScenarioNext(value: Parameters<typeof setScenario>[0]) {
   if (!matchId.value && !clientUuid.value) return
   const isCustomScenario = value.mode === 'other'
-  const isCombatEsprit = !isCustomScenario && value.slug === COMBAT_ESPRIT_SLUG
-  const nextPartieStep = isCustomScenario ? 'lieutenant' : 'secondaires'
+  const isCombatEspritScenario = !isCustomScenario && value.slug === COMBAT_ESPRIT_SLUG
+  const nextPartieStep = isCustomScenario
+    ? 'lieutenant'
+    : isCombatEspritScenario
+      ? 'choix'
+      : 'secondaires'
   const body: Parameters<typeof updateMatchProgress>[1] = {
     ...(isCustomScenario
       ? {
@@ -724,20 +764,11 @@ async function onScenarioNext(value: Parameters<typeof setScenario>[0]) {
   if (isCustomScenario) {
     setSecondaries([], [])
   } else if (
-    secondaryDrawMode.value === 'draw' &&
-    !isCombatEsprit &&
-    (secondariesPlayer1.value.length === 0 || secondariesPlayer2.value.length === 0)
+    isCombatEspritScenario
+    && secondariesPlayer1.value.length === 3
+    && secondariesPlayer2.value.length === 3
   ) {
-    const drawn = drawSecondarySlugs()
-    body.player1_secondary_slugs = drawn.player1
-    body.player2_secondary_slugs = drawn.player2
-    setSecondaries(drawn.player1, drawn.player2)
-  }
-
-  if (isCombatEsprit) {
-    if (secondariesPlayer1.value.length === 3 && secondariesPlayer2.value.length === 3) {
-      setSecondaries([], [])
-    }
+    setSecondaries([], [])
   }
 
   setScenario(value)
@@ -745,6 +776,40 @@ async function onScenarioNext(value: Parameters<typeof setScenario>[0]) {
     body,
     () => goTo(nextPartieStep),
     'Impossible d’enregistrer le scénario',
+  )
+}
+
+async function onSecondaryModeNext(mode: SecondaryDrawMode) {
+  if (!matchId.value && !clientUuid.value) return
+  setSecondaryDrawMode(mode)
+  const hadDraw =
+    secondariesPlayer1.value.length === 3 && secondariesPlayer2.value.length === 3
+  const body: Parameters<typeof updateMatchProgress>[1] = { partie_step: 'choix' }
+  let drawn: { player1: string[]; player2: string[] } | null = null
+
+  if (mode === 'manual') {
+    if (hadDraw) body.clear_secondary_draws = true
+  } else if (!hadDraw) {
+    try {
+      drawn = drawSecondarySlugs()
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Impossible de tirer les secondaires',
+      )
+      return
+    }
+    body.player1_secondary_slugs = drawn.player1
+    body.player2_secondary_slugs = drawn.player2
+  }
+
+  await saveProgress(
+    body,
+    () => {
+      if (mode === 'manual' && hadDraw) setSecondaries([], [])
+      else if (drawn) setSecondaries(drawn.player1, drawn.player2)
+      goTo('choix')
+    },
+    'Impossible d’enregistrer le tirage des secondaires',
   )
 }
 
@@ -1134,9 +1199,11 @@ watch(isOnline, async (online) => {
                     ? 'Choix du scénario'
                     : step === 'secondaires'
                       ? 'Objectifs secondaires'
-                      : step === 'lieutenant'
-                        ? 'Jet de lieutenant'
-                        : 'Résultat'
+                      : step === 'choix'
+                        ? 'Choix du secondaire'
+                        : step === 'lieutenant'
+                          ? 'Jet de lieutenant'
+                          : 'Résultat'
               }}
             </CardTitle>
             <CardDescription v-if="player1 && player2 && step !== 'joueurs'">
@@ -1155,7 +1222,6 @@ watch(isOnline, async (online) => {
               :initial-player2="player2?.name"
               :initial-army1="player1?.armyId"
               :initial-army2="player2?.armyId"
-              :initial-secondary-draw-mode="secondaryDrawMode"
               @next="onJoueursNext"
             />
 
@@ -1168,8 +1234,16 @@ watch(isOnline, async (online) => {
               @next="onScenarioNext"
             />
 
+            <PartieStepModeSecondaires
+              v-else-if="step === 'secondaires'"
+              :initial-mode="secondaryDrawMode"
+              :loading="loadingSecondaries || saving"
+              @back="prevStep"
+              @next="onSecondaryModeNext"
+            />
+
             <PartieStepSecondaires
-              v-else-if="step === 'secondaires' && player1 && player2"
+              v-else-if="step === 'choix' && player1 && player2"
               :player1-name="player1.name"
               :player2-name="player2.name"
               :scenario-slug="scenario?.slug"

@@ -175,6 +175,9 @@ struct UpdateMatchProgressRequest {
     player1_list_slot: Option<u8>,
     #[serde(default)]
     player2_list_slot: Option<u8>,
+    /// Efface un tirage 3+3 déjà figé (passage en saisie manuelle).
+    #[serde(default)]
+    clear_secondary_draws: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2442,7 +2445,8 @@ async fn update_match_progress(
         lieutenant_winner_choice: payload.lieutenant_winner_choice,
         lieutenant_other_choice: payload.lieutenant_other_choice,
         partie_step: payload.partie_step,
-        clear_secondary_draws: clear_secondaries_for_combat_esprit,
+        clear_secondary_draws: clear_secondaries_for_combat_esprit
+            || payload.clear_secondary_draws,
     };
 
     let mut board = state.board.lock().unwrap();

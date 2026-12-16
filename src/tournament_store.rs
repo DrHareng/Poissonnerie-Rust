@@ -5174,7 +5174,11 @@ impl TournamentStore {
                 scenario_id = COALESCE(?6, scenario_id),
                 scenario_other = COALESCE(?7, scenario_other),
                 outcome = '',
-                partie_step = 'joueurs',
+                partie_step = CASE
+                    WHEN COALESCE(?6, scenario_id) IS NOT NULL THEN 'secondaires'
+                    WHEN TRIM(COALESCE(?7, scenario_other, '')) <> '' THEN 'lieutenant'
+                    ELSE 'scenario'
+                END,
                 recorded_at = CAST(strftime('%s','now') AS INTEGER)
             WHERE id = ?1 AND status = 'to_be_played'
             ",

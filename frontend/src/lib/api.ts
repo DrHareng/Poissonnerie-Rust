@@ -997,6 +997,7 @@ export function updateMatchProgress(
     partie_step?: string
     player1_list_slot?: number
     player2_list_slot?: number
+    clear_secondary_draws?: boolean
   },
 ): Promise<MatchRecord> {
   return request<MatchRecord>(`/api/matches/${id}`, {

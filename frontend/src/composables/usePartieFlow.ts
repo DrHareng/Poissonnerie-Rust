@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { COMBAT_ESPRIT_SLUG } from '@/lib/combatEspritDraft'
 import type { PartieLieutenant } from '@/lib/lieutenantRoll'
 import type { MatchOutcome } from '@/types/elo'
 
@@ -6,6 +7,7 @@ export type PartieStep =
   | 'joueurs'
   | 'scenario'
   | 'secondaires'
+  | 'choix'
   | 'lieutenant'
   | 'resultat'
 
@@ -39,6 +41,7 @@ const STEPS: PartieStep[] = [
   'joueurs',
   'scenario',
   'secondaires',
+  'choix',
   'lieutenant',
   'resultat',
 ]
@@ -47,6 +50,7 @@ export const PARTIE_STEP_LABELS: Record<PartieStep, string> = {
   joueurs: 'Joueurs',
   scenario: 'Scénario',
   secondaires: 'Secondaires',
+  choix: 'Choix',
   lieutenant: 'Jet de lieutenant',
   resultat: 'Résultat',
 }
@@ -77,11 +81,21 @@ export function usePartieFlow() {
   /** Scénario libre (nom tapé) : pas d'objectifs secondaires. */
   const skipsSecondaries = computed(() => scenario.value?.mode === 'other')
 
-  const activeSteps = computed((): PartieStep[] =>
-    skipsSecondaries.value
-      ? STEPS.filter((item) => item !== 'secondaires')
-      : [...STEPS],
+  /** Le combat de l'esprit a son propre draft : pas de choix tirer / déjà tirés. */
+  const skipsSecondaryMode = computed(
+    () =>
+      !skipsSecondaries.value && scenario.value?.slug === COMBAT_ESPRIT_SLUG,
   )
+
+  const activeSteps = computed((): PartieStep[] => {
+    if (skipsSecondaries.value) {
+      return STEPS.filter((item) => item !== 'secondaires' && item !== 'choix')
+    }
+    if (skipsSecondaryMode.value) {
+      return STEPS.filter((item) => item !== 'secondaires')
+    }
+    return [...STEPS]
+  })
 
   const stepIndex = computed(() => activeSteps.value.indexOf(step.value))
 
@@ -155,7 +169,7 @@ export function usePartieFlow() {
       secondaryPool.value = []
       chosenSecondaryPlayer1.value = null
       chosenSecondaryPlayer2.value = null
-      if (step.value === 'secondaires') {
+      if (step.value === 'secondaires' || step.value === 'choix') {
         step.value = 'lieutenant'
       }
     }
@@ -180,8 +194,12 @@ export function usePartieFlow() {
   }
 
   function goTo(next: PartieStep) {
-    if (skipsSecondaries.value && next === 'secondaires') {
+    if (skipsSecondaries.value && (next === 'secondaires' || next === 'choix')) {
       step.value = 'lieutenant'
+      return
+    }
+    if (skipsSecondaryMode.value && next === 'secondaires') {
+      step.value = 'choix'
       return
     }
     step.value = next
@@ -267,6 +285,7 @@ export function usePartieFlow() {
     STEPS,
     activeSteps,
     skipsSecondaries,
+    skipsSecondaryMode,
     clampObjectives,
     clampSurvivors,
     canAdvanceFromJoueurs,
